@@ -4,8 +4,8 @@ set -euo pipefail
 umask 077
 
 mode="${1:-deploy}"
-[[ "$#" -le 1 && ( "$mode" == deploy || "$mode" == --diagnose-project || "$mode" == --repair-worker-url || "$mode" == --check-deployments ) ]] || {
-  echo 'Usage: ./deploy.sh [--diagnose-project|--repair-worker-url|--check-deployments]' >&2
+[[ "$#" -le 1 && ( "$mode" == deploy || "$mode" == --diagnose-project || "$mode" == --repair-worker-url || "$mode" == --resume-traffic || "$mode" == --check-deployments ) ]] || {
+  echo 'Usage: ./deploy.sh [--diagnose-project|--repair-worker-url|--resume-traffic|--check-deployments]' >&2
   exit 1
 }
 
@@ -148,7 +148,7 @@ if [[ "$mode" == --check-deployments ]]; then
 
   for environment in production preview; do
     request environments.updateSettings "$(jq -nc --arg environment "$environment" \
-      '{project:"canary-shop",app:"shop",environment:$environment,autoDeploy:false,dockerfile:"Dockerfile",port:8080,command:["/usr/local/bin/canary-shop","serve","--daily-requests","10000"],healthcheck:{method:"GET",path:"/healthz",intervalSeconds:10,timeoutSeconds:5,failureThreshold:3,initialDelaySeconds:10}}')"
+      '{project:"canary-shop",app:"shop",environment:$environment,autoDeploy:false,dockerfile:"Dockerfile",port:8080,command:["/usr/local/bin/canary-shop","serve"],healthcheck:{method:"GET",path:"/healthz",intervalSeconds:10,timeoutSeconds:5,failureThreshold:3,initialDelaySeconds:10}}')"
   done
   request environments.setEnvironmentVariables "$(jq -nc \
     '{project:"canary-shop",app:"shop",environment:"preview",variables:[{key:"UNKEY_BASE_URL",value:env.UNKEY_BASE_URL},{key:"UNKEY_ROOT_KEY",value:env.UNKEY_ROOT_KEY},{key:"SHOP_WORKER_TOKEN",value:env.SHOP_WORKER_TOKEN}],prune:false}')"
@@ -182,7 +182,31 @@ if [[ "$mode" == --check-deployments ]]; then
   exit 0
 fi
 
-if [[ "$mode" == --repair-worker-url ]]; then
+if [[ "$mode" == --resume-traffic ]]; then
+  echo 'This stops the current worker, restores the shop default of 90,000 requests/day, and redeploys both apps.'
+  read -rp 'Continue? [y/N] ' confirmation
+  [[ "$confirmation" == y || "$confirmation" == Y ]] || exit 0
+  request apps.getApp '{"project":"canary-shop","app":"worker"}'
+  worker_deployment="$(jq -er '.data.currentDeploymentId | select(type == "string" and length > 0)' "$scratch/response")"
+  request deployments.getDeployment "$(jq -nc --arg id "$worker_deployment" '{deploymentId:$id}')"
+  if [[ "$(jq -r '.data.status' "$scratch/response")" != stopped ]]; then
+    request deployments.stopDeployment "$(jq -nc --arg id "$worker_deployment" '{deploymentId:$id}')"
+    for attempt in {1..60}; do
+      request deployments.getDeployment "$(jq -nc --arg id "$worker_deployment" '{deploymentId:$id}')"
+      [[ "$(jq -r '.data.status' "$scratch/response")" == stopped ]] && break
+      sleep 5
+    done
+    jq -e '.data.status == "stopped"' "$scratch/response" >/dev/null || {
+      echo 'Worker did not stop. No replacement was started.' >&2
+      exit 1
+    }
+  fi
+  request environments.updateSettings '{"project":"canary-shop","app":"shop","environment":"production","command":["/usr/local/bin/canary-shop","serve"]}'
+  request environments.updateSettings '{"project":"canary-shop","app":"worker","environment":"production","command":["/usr/local/bin/canary-shop","worker","--interval","3s"]}'
+  deploy shop
+fi
+
+if [[ "$mode" == --repair-worker-url || "$mode" == --resume-traffic ]]; then
   request apps.getApp '{"project":"canary-shop","app":"shop"}'
   shop_deployment="$(jq -er '.data.currentDeploymentId | select(type == "string" and length > 0)' "$scratch/response")"
   request deployments.getDeployment "$(jq -nc --arg id "$shop_deployment" '{deploymentId:$id}')"
@@ -217,7 +241,7 @@ for app in shop worker; do
   done
 done
 
-request environments.updateSettings '{"project":"canary-shop","app":"shop","environment":"production","port":8080,"command":["/usr/local/bin/canary-shop","serve","--daily-requests","10000"],"healthcheck":{"method":"GET","path":"/healthz","intervalSeconds":10,"timeoutSeconds":5,"failureThreshold":3,"initialDelaySeconds":10}}'
+request environments.updateSettings '{"project":"canary-shop","app":"shop","environment":"production","port":8080,"command":["/usr/local/bin/canary-shop","serve"],"healthcheck":{"method":"GET","path":"/healthz","intervalSeconds":10,"timeoutSeconds":5,"failureThreshold":3,"initialDelaySeconds":10}}'
 request environments.updateSettings '{"project":"canary-shop","app":"worker","environment":"production","command":["/usr/local/bin/canary-shop","worker","--interval","3s"],"healthcheck":null}'
 
 for app in shop worker; do

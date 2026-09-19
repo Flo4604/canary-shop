@@ -257,6 +257,22 @@ Unkey's rate-limit consistency semantics. It is a traffic limit, not a strict
 financial or globally linearizable quota. Run in one region for predictable
 limits, and do not add overrides to the budget namespace.
 
+`deploy.sh` uses this 90,000-request default with a 3-second worker interval.
+One worker stays below 32,000 requests/day at that interval, including bursts,
+so the budget does not interrupt normal all-day traffic. Earlier deployments
+overrode the limit to 10,000 and could pause for the rest of the day.
+To update an existing deployment and wake its sleeping worker:
+
+```bash
+./deploy.sh --resume-traffic
+```
+
+This stops the current worker, updates the command settings, redeploys the
+shop, and starts a replacement worker. It keeps existing root keys and environment
+variables. If deployment fails after the worker stops, traffic stays stopped
+until the deployment succeeds. Key rotation every 12 hours is not a scheduled
+12-hour traffic pause.
+
 Each admitted successful request makes three Unkey calls: budget, key
 verification, and the scenario rate limit. Denied budget checks still cost an
 API call. Setup, key renewal, and analytics queries are additional. Budget for

@@ -8,4 +8,4 @@ run = "go test -race ./..."
 run = "go build -trimpath -o bin/canary-shop ."
 
 [tasks.check]
-run = ["go vet ./...", "test -z \"$(gofmt -l *.go)\""]
+run = ["go vet ./...", "test -z \"$(gofmt -l *.go)\"", "bash -n deploy.sh deploy_test.sh", "bash deploy_test.sh"]
