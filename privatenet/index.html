@@ -14,7 +14,7 @@
   code, .mono { font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace; }
   .row { display:flex; gap:24px; flex-wrap:wrap; } .k { color:var(--dim); font-size:12px; }
   .ips { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; }
-  .ip { padding:2px 8px; border-radius:6px; border:1px solid var(--line); }
+  .ip { padding:2px 8px; border-radius:6px; border:1px solid var(--line); background:none; color:inherit; cursor:pointer; }
   .ip.picked { border-color:var(--acc); color:var(--acc); }
   .ok { color:var(--ok); } .bad { color:var(--bad); }
   pre { background:#0e0e10; border:1px solid var(--line); border-radius:6px; padding:8px; margin:8px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -29,7 +29,7 @@
 <body>
 <main>
   <h1>Unkey private networking</h1>
-  <div class="sub">This page runs inside a deployment. Each refresh resolves every injected private hostname and calls one random address. <span id="tick" class="mono"></span></div>
+  <div class="sub">This page runs inside a deployment. Every 10 seconds the page resolves every injected private hostname and calls one random address. <span id="tick" class="mono"></span></div>
   <div class="card" id="self"></div>
   <div id="probes"></div>
 </main>
@@ -37,6 +37,7 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
 const sprays = {};
+const picks = {};
 // One field per line, so values such as IPs never wrap mid-token.
 const pretty = (b) => { try { return JSON.stringify(JSON.parse(b), null, 2); } catch { return b; } };
 
@@ -52,7 +53,7 @@ function renderProbe(p) {
   const c = p.call;
   const label = p.var === "UNKEY_PRIVATE_HOST" ? "this app's own replicas, in every region" : "a connection to another app";
   const ips = p.dnsErr ? `<span class="bad">DNS: ${esc(p.dnsErr)}</span>`
-    : p.addrs.map((a) => `<span class="ip mono ${c && c.ip === a ? "picked" : ""}">${esc(a)}</span>`).join("");
+    : p.addrs.map((a) => `<button class="ip mono ${c && c.ip === a ? "picked" : ""}" title="Call this address" data-var="${esc(p.var)}" data-ip="${esc(a)}">${esc(a)}</button>`).join("");
   const result = !c ? "" : c.err
     ? `<div class="bad mono">GET ${esc(p.path)} via ${esc(c.ip)} failed after ${c.ms} ms: ${esc(c.err)}</div>`
     : `<div class="mono"><span class="ok">${c.status}</span> GET ${esc(p.path)} via <b>${esc(c.ip)}</b> in ${c.ms} ms${c.region ? ` · answered by ${esc(c.responder)} in <b>${esc(c.region)}</b>` : ""}</div><pre>${esc(pretty(c.body))}</pre>`;
@@ -60,7 +61,7 @@ function renderProbe(p) {
     <button onclick="spray('${esc(p.var)}')">Call 20 times</button></div>
     <div class="mono k" style="margin-top:6px">${esc(p.host)}</div>
     <div class="k" style="margin-top:8px">Resolved ${p.dnsErr ? "" : p.addrs.length + " address(es)"} in ${p.dnsMs} ms</div>
-    <div class="ips">${ips}</div>${result}<div id="spray-${esc(p.var)}">${sprays[p.var] || ""}</div></div>`;
+    <div class="ips">${ips}</div>${result}<div id="pick-${esc(p.var)}">${picks[p.var] || ""}</div><div id="spray-${esc(p.var)}">${sprays[p.var] || ""}</div></div>`;
 }
 
 async function refresh() {
@@ -89,8 +90,30 @@ async function spray(v) {
   el.innerHTML = sprays[v];
 }
 
+async function pick(v, ip) {
+  const el = document.getElementById("pick-" + v);
+  el.innerHTML = `<div class="k" style="margin-top:8px">Calling ${esc(ip)}…</div>`;
+  const r = await fetch("/api/call?var=" + encodeURIComponent(v) + "&ip=" + encodeURIComponent(ip), { cache: "no-store" });
+  let line;
+  if (!r.ok) {
+    line = `<span class="bad">${r.status} ${esc(await r.text())}</span>`;
+  } else {
+    const c = await r.json();
+    line = c.err
+      ? `<span class="bad">${esc(ip)} failed after ${c.ms} ms: ${esc(c.err)}</span>`
+      : `<span class="ok">${c.status}</span> via <b>${esc(c.ip)}</b> in ${c.ms} ms${c.region ? ` · answered by ${esc(c.responder)} in <b>${esc(c.region)}</b>` : ""}`;
+  }
+  picks[v] = `<div class="k" style="margin-top:10px">Clicked address, at ${new Date().toLocaleTimeString()}</div><div class="mono">${line}</div>`;
+  el.innerHTML = picks[v];
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button.ip");
+  if (b) pick(b.dataset.var, b.dataset.ip);
+});
+
 refresh();
-setInterval(refresh, 3000);
+setInterval(refresh, 10000);
 </script>
 </body>
 </html>

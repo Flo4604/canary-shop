@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -107,13 +108,7 @@ func handler(port string) http.Handler {
 	// calls spread over replicas and regions.
 	mux.HandleFunc("GET /api/spray", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("var")
-		var t *target
-		for _, candidate := range targets() {
-			if candidate.Var == name {
-				t = &candidate
-				break
-			}
-		}
+		t := findTarget(name)
 		if t == nil {
 			http.Error(w, "unknown variable", http.StatusNotFound)
 			return
@@ -129,7 +124,39 @@ func handler(port string) http.Handler {
 		}
 		writeJSON(w, map[string]any{"var": name, "calls": calls})
 	})
+	// call calls one address of a target. The address must be in the
+	// target's DNS answer at request time, so the endpoint cannot reach any
+	// other IP.
+	mux.HandleFunc("GET /api/call", func(w http.ResponseWriter, r *http.Request) {
+		t := findTarget(r.URL.Query().Get("var"))
+		if t == nil {
+			http.Error(w, "unknown variable", http.StatusNotFound)
+			return
+		}
+		ip := r.URL.Query().Get("ip")
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		addrs, err := net.DefaultResolver.LookupHost(ctx, t.Host+".")
+		if err != nil {
+			http.Error(w, "dns: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		if !slices.Contains(addrs, ip) {
+			http.Error(w, "ip is not in the current DNS answer of "+t.Var, http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, callIP(r.Context(), ip, port, *t))
+	})
 	return mux
+}
+
+func findTarget(name string) *target {
+	for _, candidate := range targets() {
+		if candidate.Var == name {
+			return &candidate
+		}
+	}
+	return nil
 }
 
 func self() whoami {
