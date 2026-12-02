@@ -17,7 +17,8 @@
   .ip { padding:2px 8px; border-radius:6px; border:1px solid var(--line); }
   .ip.picked { border-color:var(--acc); color:var(--acc); }
   .ok { color:var(--ok); } .bad { color:var(--bad); }
-  pre { background:#0e0e10; border:1px solid var(--line); border-radius:6px; padding:8px; margin:8px 0 0; white-space:pre-wrap; word-break:break-all; }
+  pre { background:#0e0e10; border:1px solid var(--line); border-radius:6px; padding:8px; margin:8px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  #tick { white-space:nowrap; display:inline-block; }
   button { background:#1f1f23; color:#e8e8ea; border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
   button:hover { border-color:var(--acc); }
   .bar { height:8px; background:var(--acc); border-radius:4px; }
@@ -36,6 +37,8 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
 const sprays = {};
+// One field per line, so values such as IPs never wrap mid-token.
+const pretty = (b) => { try { return JSON.stringify(JSON.parse(b), null, 2); } catch { return b; } };
 
 function renderSelf(s) {
   $("#self").innerHTML = `<h2>Served by</h2><div class="row" style="margin-top:8px">
@@ -52,7 +55,7 @@ function renderProbe(p) {
     : p.addrs.map((a) => `<span class="ip mono ${c && c.ip === a ? "picked" : ""}">${esc(a)}</span>`).join("");
   const result = !c ? "" : c.err
     ? `<div class="bad mono">GET ${esc(p.path)} via ${esc(c.ip)} failed after ${c.ms} ms: ${esc(c.err)}</div>`
-    : `<div class="mono"><span class="ok">${c.status}</span> GET ${esc(p.path)} via <b>${esc(c.ip)}</b> in ${c.ms} ms${c.region ? ` · answered by ${esc(c.responder)} in <b>${esc(c.region)}</b>` : ""}</div><pre>${esc(c.body)}</pre>`;
+    : `<div class="mono"><span class="ok">${c.status}</span> GET ${esc(p.path)} via <b>${esc(c.ip)}</b> in ${c.ms} ms${c.region ? ` · answered by ${esc(c.responder)} in <b>${esc(c.region)}</b>` : ""}</div><pre>${esc(pretty(c.body))}</pre>`;
   return `<div class="card"><div class="head"><div><h2 class="mono">${esc(p.var)}</h2><div class="k">${label}</div></div>
     <button onclick="spray('${esc(p.var)}')">Call 20 times</button></div>
     <div class="mono k" style="margin-top:6px">${esc(p.host)}</div>
