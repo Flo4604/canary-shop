@@ -95,6 +95,7 @@ async function pick(v, ip) {
   el.innerHTML = `<div class="k" style="margin-top:8px">Calling ${esc(ip)}…</div>`;
   const r = await fetch("/api/call?var=" + encodeURIComponent(v) + "&ip=" + encodeURIComponent(ip), { cache: "no-store" });
   let line;
+  let body = "";
   if (!r.ok) {
     line = `<span class="bad">${r.status} ${esc(await r.text())}</span>`;
   } else {
@@ -102,8 +103,9 @@ async function pick(v, ip) {
     line = c.err
       ? `<span class="bad">${esc(ip)} failed after ${c.ms} ms: ${esc(c.err)}</span>`
       : `<span class="ok">${c.status}</span> via <b>${esc(c.ip)}</b> in ${c.ms} ms${c.region ? ` · answered by ${esc(c.responder)} in <b>${esc(c.region)}</b>` : ""}`;
+    if (!c.err) body = `<pre>${esc(pretty(c.body))}</pre>`;
   }
-  picks[v] = `<div class="k" style="margin-top:10px">Clicked address, at ${new Date().toLocaleTimeString()}</div><div class="mono">${line}</div>`;
+  picks[v] = `<div class="k" style="margin-top:10px">Clicked address, at ${new Date().toLocaleTimeString()}</div><div class="mono">${line}</div>${body}`;
   el.innerHTML = picks[v];
 }
 
