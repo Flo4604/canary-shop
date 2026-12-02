@@ -15,6 +15,9 @@ Every three seconds the page:
 calls go to `/whoami` and show which replica and region answered. "Call 20
 times" does 20 fresh lookups and connections and counts the responders.
 
+A target that answers with JSON that has `instance` and `region`, such as the
+shop's `/version`, is labeled with the replica and region that answered.
+
 For a connection named `foo`, set `FOO_PATH` to choose the path the page
 calls, such as `/version`. The default is `/`.
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -53,9 +54,13 @@ func shopHandler(c *apiClient, token string, dailyLimit int) http.Handler {
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		// Region and instance let callers on the private network see which
+		// replica answered.
 		if err := json.NewEncoder(w).Encode(struct {
-			Version string `json:"version"`
-		}{buildVersion}); err != nil {
+			Version  string `json:"version"`
+			Region   string `json:"region,omitempty"`
+			Instance string `json:"instance,omitempty"`
+		}{buildVersion, os.Getenv("UNKEY_REGION"), os.Getenv("UNKEY_INSTANCE_ID")}); err != nil {
 			slog.Debug("version response write failed")
 		}
 	})

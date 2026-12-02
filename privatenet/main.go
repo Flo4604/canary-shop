@@ -218,7 +218,7 @@ func callIP(ctx context.Context, ip, port string, t target) *call {
 	c.Body = strings.TrimSpace(string(body))
 
 	var who whoami
-	if t.Var == selfVar && json.Unmarshal(body, &who) == nil && who.Instance != "" {
+	if json.Unmarshal(body, &who) == nil && who.Instance != "" {
 		c.Responder = who.Instance
 		c.Region = who.Region
 	}
