@@ -3,7 +3,8 @@
 // UNKEY_PRIVATE_HOST, sends heartbeats and messages to a few of them over UDP
 // every second, and passes on what it hears. A message said on one instance
 // reaches every instance in every region, and an instance that stops sending
-// heartbeats is marked suspect, then dead.
+// heartbeats is marked suspect, then dead. POST /api/kill makes an instance
+// go silent and exit, so the page shows that happen.
 package main
 
 import (
@@ -46,12 +47,19 @@ const (
 	suspectAfter     = 5 * time.Second
 	deadAfter        = 15 * time.Second
 	forgetAfter      = time.Minute
+	// killExitAfter is longer than deadAfter, so the others mark a killed
+	// instance dead before Kubernetes restarts it.
+	killExitAfter = 20 * time.Second
 )
 
 type member struct {
-	ID        string `json:"id"`
-	Region    string `json:"region"`
-	Addr      string `json:"addr"`
+	ID     string `json:"id"`
+	Region string `json:"region"`
+	Addr   string `json:"addr"`
+	// Inc is when the process started, in Unix milliseconds. A restarted
+	// instance keeps its ID and starts its heartbeat at 0 again, so a higher
+	// Inc replaces the member whatever its heartbeat.
+	Inc       int64  `json:"inc"`
 	Heartbeat uint64 `json:"hb"`
 }
 
@@ -97,6 +105,7 @@ type node struct {
 	members  map[string]*known
 	rumors   map[string]*held
 	lastSay  time.Time
+	killedAt time.Time
 	sent     uint64
 	received uint64
 	dropped  uint64
@@ -152,7 +161,7 @@ func newNode(conn *net.UDPConn) *node {
 			ips = append(ips, ipnet.IP.String())
 		}
 	}
-	self := member{ID: id, Region: os.Getenv("UNKEY_REGION")}
+	self := member{ID: id, Region: os.Getenv("UNKEY_REGION"), Inc: time.Now().UnixMilli()}
 	if len(ips) > 0 {
 		self.Addr = ips[0]
 	}
@@ -219,6 +228,10 @@ func (n *node) resolve(ctx context.Context) {
 // random peers.
 func (n *node) round() {
 	n.mu.Lock()
+	if !n.killedAt.IsZero() {
+		n.mu.Unlock()
+		return
+	}
 	n.self.Heartbeat++
 	now := time.Now()
 	for id, k := range n.members {
@@ -307,6 +320,9 @@ func (n *node) receive(ip string, data []byte) {
 	var p packet
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if !n.killedAt.IsZero() {
+		return
+	}
 	if _, ok := n.peers[ip]; !ok || json.Unmarshal(data, &p) != nil {
 		n.dropped++
 		return
@@ -322,7 +338,7 @@ func (n *node) receive(ip string, data []byte) {
 			n.members[m.ID] = &known{member: m, seen: now}
 			continue
 		}
-		if m.Heartbeat > k.Heartbeat {
+		if m.Inc > k.Inc || (m.Inc == k.Inc && m.Heartbeat > k.Heartbeat) {
 			k.member = m
 			k.seen = now
 		}
@@ -390,8 +406,36 @@ var lines = []string{
 	"ping from %s",
 }
 
+var errKilled = errors.New("this instance is already killed")
+
+// kill stops this instance's gossip and fails its health check at once, and
+// exits the process after killExitAfter. Kubernetes then restarts it.
+func (n *node) kill() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.killedAt.IsZero() {
+		return errKilled
+	}
+	n.killedAt = time.Now()
+	slog.Warn("killed by request, exiting soon", "after", killExitAfter.String())
+	go func() {
+		time.Sleep(killExitAfter)
+		os.Exit(1)
+	}()
+	return nil
+}
+
+func (n *node) killed() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return !n.killedAt.IsZero()
+}
+
 // chatter says a random line, so the cluster has traffic without a visitor.
 func (n *node) chatter() {
+	if n.killed() {
+		return
+	}
 	region := n.self.Region
 	if region == "" {
 		region = "somewhere"
@@ -425,6 +469,7 @@ type nodeView struct {
 	Sent     uint64       `json:"sent"`
 	Received uint64       `json:"received"`
 	Dropped  uint64       `json:"dropped"`
+	KilledAt int64        `json:"killedAt,omitempty"`
 }
 
 func (n *node) view() nodeView {
@@ -459,6 +504,9 @@ func (n *node) view() nodeView {
 		v.Peers = append(v.Peers, ip)
 	}
 	sort.Strings(v.Peers)
+	if !n.killedAt.IsZero() {
+		v.KilledAt = n.killedAt.UnixMilli()
+	}
 	return v
 }
 
@@ -526,7 +574,45 @@ func handler(n *node, port string) http.Handler {
 		w.Write(indexHTML)
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if n.killed() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "killed"})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	// kill kills the instance at ip, which must be this instance or in its
+	// current DNS answer. Another instance is asked over the private network.
+	mux.HandleFunc("POST /api/kill", func(w http.ResponseWriter, r *http.Request) {
+		ip := r.URL.Query().Get("ip")
+		if ip == "" || slices.Contains(n.ownIPs, ip) {
+			if err := n.kill(); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"killed": n.self.ID})
+			return
+		}
+		n.mu.Lock()
+		_, ok := n.peers[ip]
+		n.mu.Unlock()
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ip is not in the current DNS answer"})
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://"+net.JoinHostPort(ip, port)+"/api/kill", nil)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		defer resp.Body.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		io.Copy(w, io.LimitReader(resp.Body, 4096))
 	})
 	mux.HandleFunc("GET /api/node", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, n.view()) })
 	mux.HandleFunc("GET /api/cluster", func(w http.ResponseWriter, r *http.Request) {

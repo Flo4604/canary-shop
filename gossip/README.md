@@ -23,6 +23,12 @@ instance asks every instance for `/api/node` over HTTP.
 `POST /api/say` with `{"text": "..."}` says a message on the serving instance,
 up to 140 characters and once per second.
 
+`POST /api/kill?ip=<address>` kills one instance, which must be in the DNS
+answer. It stops gossiping, fails `/healthz` so it leaves the DNS answer, and
+exits after 20 s. The others mark it suspect after 5 s and dead after 15 s.
+When Kubernetes restarts it, it keeps its ID and rejoins with a new
+incarnation, so its heartbeat counts from 0 again.
+
 ## Run on Unkey
 
 Create a Git app from this repository with root directory `gossip` and

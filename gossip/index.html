@@ -22,6 +22,8 @@
   button { background:#1f1f23; color:#e8e8ea; border:1px solid var(--line); border-radius:6px; padding:6px 12px; cursor:pointer; }
   button:hover { border-color:var(--acc); }
   #tick { white-space:nowrap; }
+  th button { margin-top:4px; padding:2px 8px; font-size:11px; }
+  .killed { color:var(--bad); font-size:11px; }
 </style>
 </head>
 <body>
@@ -59,7 +61,7 @@ function renderSpread(c) {
   const rumors = new Map();
   for (const n of nodes) for (const r of n.node?.rumors ?? []) if (!rumors.has(r.id)) rumors.set(r.id, r);
   const rows = [...rumors.values()].sort((a, b) => b.at - a.at).slice(0, 12);
-  const head = nodes.map((n) => `<th class="mono">${n.node ? esc(short(n.node.self.id)) + "<br>" + esc(n.node.self.region) : esc(n.ip)}</th>`).join("");
+  const head = nodes.map((n) => `<th class="mono">${n.node ? esc(short(n.node.self.id)) + "<br>" + esc(n.node.self.region) : esc(n.ip)}<br>${n.node?.killedAt ? `<span class="killed">killed ${ago(n.node.killedAt)}</span>` : `<button data-kill="${esc(n.ip)}" title="Stop this instance's gossip, fail its health check, and exit it after 20 s">Kill</button>`}</th>`).join("");
   const body = rows.map((r) => `<tr><td class="msg">${esc(r.text)}<div class="k">${esc(short(r.origin))} · ${esc(r.region)} · ${ago(r.at)}</div></td>` +
     nodes.map((n) => {
       if (!n.node) return `<td class="bad mono">unreachable</td>`;
@@ -77,7 +79,7 @@ function renderSpread(c) {
 function renderMembers(s) {
   const rows = s.self.members.map((m) => `<tr><td class="mono">${esc(m.id)}</td><td class="mono">${esc(m.region)}</td><td class="mono">${esc(m.addr)}</td><td class="mono">${m.hb}</td><td class="mono">${(m.heardMs / 1000).toFixed(1)} s ago</td><td class="${m.status === "alive" ? "ok" : m.status === "suspect" ? "warn" : "bad"}">${esc(m.status)}</td></tr>`).join("");
   $("#members").innerHTML = `<h2>Members, as this instance sees them</h2>
-    <div class="k">A member is alive while its heartbeat keeps rising, suspect after 5 s without a rise, dead after 15 s, and forgotten after 1 min. Peers from DNS right now: <span class="mono">${esc(s.self.peers.join(", ") || "none")}</span></div>
+    <div class="k">A member is alive while its heartbeat keeps rising, suspect after 5 s without a rise, dead after 15 s, and forgotten after 1 min. Kill an instance above to watch it go suspect, then dead, then come back when Kubernetes restarts it. Peers from DNS right now: <span class="mono">${esc(s.self.peers.join(", ") || "none")}</span></div>
     <table style="margin-top:8px"><tr><th>Instance</th><th>Region</th><th>Address</th><th>Heartbeat</th><th>Last rise</th><th>Status</th></tr>${rows || `<tr><td class="k">No other members heard from yet.</td></tr>`}</table>`;
 }
 
@@ -100,6 +102,16 @@ $("#say").addEventListener("submit", async (e) => {
   const b = await r.json();
   $("#said").innerHTML = r.ok ? `Said on <span class="mono">${esc(b.origin)}</span>. Watch it spread below.` : `<span class="bad">${esc(b.error)}</span>`;
   if (r.ok) $("#text").value = "";
+  refresh();
+});
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-kill]");
+  if (!b) return;
+  b.disabled = true;
+  const r = await fetch("/api/kill?ip=" + encodeURIComponent(b.dataset.kill), { method: "POST" });
+  const body = await r.json().catch(() => ({}));
+  $("#said").innerHTML = r.ok ? `Killed <span class="mono">${esc(body.killed)}</span>. It stops gossiping now and exits in 20 s.` : `<span class="bad">Kill failed: ${esc(body.error ?? r.status)}</span>`;
   refresh();
 });
 
