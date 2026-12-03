@@ -9,7 +9,9 @@ Every ten seconds the page:
 - shows the instance, region, deployment, and pod IP that served it;
 - lists `UNKEY_PRIVATE_HOST` and every connection variable (`<NAME>_HOST`);
 - resolves each hostname and shows all the addresses it returns;
-- calls one random address and shows the status, latency, and body.
+- calls one random address and shows the status, latency, and body;
+- calls every other instance of this deployment directly, by the addresses
+  `UNKEY_PRIVATE_HOST` returns, and shows which answered and from which region.
 
 `UNKEY_PRIVATE_HOST` reaches this app's own replicas in every region, so its
 calls go to `/whoami` and show which replica and region answered. "Call 20

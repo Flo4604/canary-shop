@@ -31,6 +31,7 @@
   <h1>Unkey private networking</h1>
   <div class="sub">This page runs inside a deployment. Every 10 seconds the page resolves every injected private hostname and calls one random address. <span id="tick" class="mono"></span></div>
   <div class="card" id="self"></div>
+  <div class="card" id="peers"></div>
   <div id="probes"></div>
 </main>
 <script>
@@ -47,6 +48,29 @@ function renderSelf(s) {
     <div><div class="k">Instance</div><div class="mono">${esc(s.instance)}</div></div>
     <div><div class="k">Deployment</div><div class="mono">${esc(s.deployment)}</div></div>
     <div><div class="k">Pod IP</div><div class="mono">${esc((s.ips||[]).join(", "))}</div></div></div>`;
+}
+
+// Every address of UNKEY_PRIVATE_HOST, each called directly, so the page
+// shows which other instances of this deployment answered and from where.
+function renderPeers(s) {
+  const el = $("#peers");
+  const p = s.peers;
+  if (!p) { el.style.display = "none"; return; }
+  el.style.display = "";
+  if (p.dnsErr) { el.innerHTML = `<h2>Instances of this deployment</h2><div class="bad mono">DNS: ${esc(p.dnsErr)}</div>`; return; }
+  const others = p.peers.filter((x) => !x.self);
+  const ok = others.filter((x) => !x.err && x.status === 200).length;
+  const here = s.self.region;
+  const rows = p.peers.map((x) => {
+    const where = x.region ? (x.region === here ? "same region" : "other region") : "";
+    const result = x.self ? `<span class="k">this instance</span>`
+      : x.err ? `<span class="bad">failed after ${x.ms} ms: ${esc(x.err)}</span>`
+      : `<span class="${x.status === 200 ? "ok" : "bad"}">${x.status}</span> in ${x.ms} ms`;
+    return `<tr><td class="mono">${esc(x.ip)}</td><td class="mono">${esc(x.region)}</td><td class="k">${where}</td><td class="mono">${esc(x.responder)}</td><td class="mono">${result}</td></tr>`;
+  }).join("");
+  el.innerHTML = `<h2>Instances of this deployment</h2>
+    <div class="k">Resolves <span class="mono">UNKEY_PRIVATE_HOST</span> and calls <span class="mono">/whoami</span> on every other address directly. <b class="${ok === others.length ? "ok" : "bad"}">${ok} of ${others.length}</b> other instances answered.</div>
+    <table><tr class="k"><td>Address</td><td>Region</td><td></td><td>Instance</td><td>Result</td></tr>${rows}</table>`;
 }
 
 function renderProbe(p) {
@@ -69,6 +93,7 @@ async function refresh() {
     const r = await fetch("/api/state", { cache: "no-store" });
     const s = await r.json();
     renderSelf(s.self);
+    renderPeers(s);
     $("#probes").innerHTML = s.probes.length ? s.probes.map(renderProbe).join("")
       : `<div class="card bad">No private hostnames injected. Is private networking on for this workspace?</div>`;
     $("#tick").textContent = "Updated " + new Date().toLocaleTimeString();

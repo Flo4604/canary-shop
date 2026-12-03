@@ -1,7 +1,8 @@
 // Command netdemo shows Unkey private networking from inside a deployment.
 // It lists the private hostnames Unkey injects, resolves each one, and calls
 // a random resolved address, so a browser shows which replica and region
-// answered.
+// answered. It also calls every other instance of its own deployment
+// directly, to show that instances reach each other.
 package main
 
 import (
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -58,6 +60,19 @@ type probe struct {
 	DNSErr    string   `json:"dnsErr,omitempty"`
 	DNSMillis int64    `json:"dnsMs"`
 	Call      *call    `json:"call,omitempty"`
+}
+
+// peer is one address of UNKEY_PRIVATE_HOST and the result of calling its
+// /whoami directly.
+type peer struct {
+	call
+	Self bool `json:"self"`
+}
+
+type peers struct {
+	Host   string `json:"host"`
+	DNSErr string `json:"dnsErr,omitempty"`
+	Peers  []peer `json:"peers"`
 }
 
 func main() {
@@ -102,7 +117,7 @@ func handler(port string) http.Handler {
 		for i, t := range targets {
 			probes[i] = probeOnce(r.Context(), t, port)
 		}
-		writeJSON(w, map[string]any{"self": self(), "probes": probes})
+		writeJSON(w, map[string]any{"self": self(), "probes": probes, "peers": callPeers(r.Context(), port)})
 	})
 	// spray resolves and calls one target n times, so the page can show how
 	// calls spread over replicas and regions.
@@ -216,6 +231,35 @@ func probeOnce(ctx context.Context, t target, port string) probe {
 	ip := addrs[rand.IntN(len(addrs))]
 	p.Call = callIP(ctx, ip, port, t)
 	return p
+}
+
+// callPeers resolves UNKEY_PRIVATE_HOST and calls /whoami on every address
+// at once. The address of this instance is marked, so the page can count only
+// the other instances.
+func callPeers(ctx context.Context, port string) *peers {
+	t := findTarget(selfVar)
+	if t == nil {
+		return nil
+	}
+	out := &peers{Host: t.Host, Peers: []peer{}}
+	dnsCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(dnsCtx, t.Host+".")
+	if err != nil {
+		out.DNSErr = err.Error()
+		return out
+	}
+	sort.Strings(addrs)
+	own := self().IPs
+	out.Peers = make([]peer, len(addrs))
+	var wg sync.WaitGroup
+	for i, ip := range addrs {
+		wg.Go(func() {
+			out.Peers[i] = peer{call: *callIP(ctx, ip, port, *t), Self: slices.Contains(own, ip)}
+		})
+	}
+	wg.Wait()
+	return out
 }
 
 var client = &http.Client{
