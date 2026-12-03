@@ -1,0 +1,31 @@
+# gossip: a gossip cluster on Unkey private networking
+
+A small gossip cluster that runs across all instances of one deployment, in
+every region. It uses only the Go standard library and has its own module.
+
+- Each instance resolves `UNKEY_PRIVATE_HOST` every 5 s. The answer lists
+  every ready instance of the deployment, in every region. Those addresses are
+  its peers.
+- Every second it raises its heartbeat and sends one UDP packet, on port 7946,
+  to 2 random peers. The packet carries its heartbeat, a few other members it
+  knows, and the messages it knows, newest first.
+- An instance passes on what it hears, so a message said on one instance
+  reaches all of them. A member whose heartbeat stops rising is suspect after
+  5 s, dead after 15 s, and forgotten after 1 min.
+- It accepts packets only from addresses in its current DNS answer.
+- Each instance also says a line by itself about once a minute.
+
+The page shows the members as the serving instance sees them, and a table of
+messages against instances: which instance holds each message, how long after
+it was said it arrived there, and over how many hops. To get that, the serving
+instance asks every instance for `/api/node` over HTTP.
+
+`POST /api/say` with `{"text": "..."}` says a message on the serving instance,
+up to 140 characters and once per second.
+
+## Run on Unkey
+
+Create a Git app from this repository with root directory `gossip` and
+Dockerfile `Dockerfile`. Expose port 8080 and use `/healthz` for liveness. Run
+it with 2 or more instances in more than one region. Private networking must
+be on for the workspace, so the instances get `UNKEY_PRIVATE_HOST`.
