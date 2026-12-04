@@ -29,7 +29,7 @@
 <body>
 <main>
   <h1>Unkey gossip cluster</h1>
-  <div class="sub">Every instance of this deployment finds the others by resolving <span class="mono">UNKEY_PRIVATE_HOST</span>, and every second sends its heartbeat and the messages it knows to 2 random peers over UDP port 7946. They pass on what they hear, so a message reaches every instance in every region. <span id="tick" class="mono"></span></div>
+  <div class="sub">Every instance of this deployment finds the others by resolving <span class="mono">UNKEY_PRIVATE_HOST</span>, and every second sends its heartbeat and the messages it knows to 2 random peers over UDP port 7946. A new message is pushed to 2 peers at once, and each instance forwards it to 2 more as soon as it first hears it, so it reaches every instance in every region in milliseconds. <span id="tick" class="mono"></span></div>
   <div class="card" id="self"></div>
   <div class="card">
     <h2>Say something</h2>
