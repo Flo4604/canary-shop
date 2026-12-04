@@ -1,9 +1,11 @@
 // Command gossip runs a small gossip cluster across the instances of one
 // Unkey deployment. Each instance finds its peers by resolving
 // UNKEY_PRIVATE_HOST, sends heartbeats and messages to a few of them over UDP
-// every second, and passes on what it hears. A new message is also pushed to
-// peers at once, and each instance forwards it as soon as it first hears it,
-// so it does not wait for the next round. A message said on one instance
+// every second, and passes on what it hears. A new message is also pushed at
+// once, without waiting for the next round: to peers in the sender's region
+// and to one random peer in each other region. Each instance forwards it
+// within its own region as soon as it first hears it, so the message crosses
+// between two regions once. A message said on one instance
 // reaches every instance in every region, and an instance that stops sending
 // heartbeats is marked suspect, then dead. POST /api/kill makes an instance
 // go silent and exit, so the page shows that happen.
@@ -260,6 +262,37 @@ func (n *node) pickLocked(exclude string) []string {
 	return peers[:min(fanout, len(peers))]
 }
 
+// pushTargetsLocked groups the peers by the region their members report. A
+// peer with no member yet, as just after a start, counts as local, so a push
+// still goes somewhere before regions are known.
+func (n *node) pushTargetsLocked(exclude string, crossRegion bool) []string {
+	regions := map[string]string{}
+	for _, k := range n.members {
+		regions[k.Addr] = k.Region
+	}
+	var local []string
+	remote := map[string][]string{}
+	for ip := range n.peers {
+		if ip == exclude {
+			continue
+		}
+		region, ok := regions[ip]
+		if !ok || region == n.self.Region {
+			local = append(local, ip)
+			continue
+		}
+		remote[region] = append(remote[region], ip)
+	}
+	mrand.Shuffle(len(local), func(i, j int) { local[i], local[j] = local[j], local[i] })
+	targets := local[:min(fanout, len(local))]
+	if crossRegion {
+		for _, ips := range remote {
+			targets = append(targets, ips[mrand.IntN(len(ips))])
+		}
+	}
+	return targets
+}
+
 func (n *node) send(body []byte, peers []string) {
 	for _, ip := range peers {
 		if _, err := n.conn.WriteToUDP(body, &net.UDPAddr{IP: net.ParseIP(ip), Port: gossipPort}); err != nil {
@@ -272,15 +305,17 @@ func (n *node) send(body []byte, peers []string) {
 	}
 }
 
-// push sends rumors this instance has just said or first heard to fanout
-// peers other than exclude, without waiting for the next round.
-func (n *node) push(rumors []rumor, exclude string) {
+// push sends rumors this instance has just said or first heard, without
+// waiting for the next round, to fanout peers in its own region other than
+// exclude. With crossRegion, it also sends them to one random peer in each
+// other region, which forwards them within that region.
+func (n *node) push(rumors []rumor, exclude string, crossRegion bool) {
 	if len(rumors) == 0 || n.conn == nil {
 		return
 	}
 	n.mu.Lock()
 	p := packet{From: n.self.ID, Members: []member{n.self}, Rumors: rumors}
-	peers := n.pickLocked(exclude)
+	peers := n.pushTargetsLocked(exclude, crossRegion)
 	n.mu.Unlock()
 	body, err := json.Marshal(p)
 	if err != nil || len(body) > packetSizeMax {
@@ -348,7 +383,7 @@ func (n *node) listen() {
 // receive merges a packet. Only addresses in the current DNS answer are
 // accepted, so nothing outside this deployment can join the cluster.
 func (n *node) receive(ip string, data []byte) {
-	n.push(n.merge(ip, data), ip)
+	n.push(n.merge(ip, data), ip, false)
 }
 
 // merge adds a packet's members and rumors and returns the rumors it had not
@@ -436,7 +471,7 @@ func (n *node) say(text string) (rumor, error) {
 	n.trimLocked()
 	n.mu.Unlock()
 
-	n.push([]rumor{r}, "")
+	n.push([]rumor{r}, "", true)
 	return r, nil
 }
 
