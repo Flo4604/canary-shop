@@ -1,7 +1,9 @@
 // Command gossip runs a small gossip cluster across the instances of one
 // Unkey deployment. Each instance finds its peers by resolving
 // UNKEY_PRIVATE_HOST, sends heartbeats and messages to a few of them over UDP
-// every second, and passes on what it hears. A message said on one instance
+// every second, and passes on what it hears. A new message is also pushed to
+// peers at once, and each instance forwards it as soon as it first hears it,
+// so it does not wait for the next round. A message said on one instance
 // reaches every instance in every region, and an instance that stops sending
 // heartbeats is marked suspect, then dead. POST /api/kill makes an instance
 // go silent and exit, so the page shows that happen.
@@ -240,14 +242,26 @@ func (n *node) round() {
 		}
 	}
 	body := n.packetLocked(now)
-	peers := make([]string, 0, len(n.peers))
-	for ip := range n.peers {
-		peers = append(peers, ip)
-	}
+	peers := n.pickLocked("")
 	n.mu.Unlock()
 
+	n.send(body, peers)
+}
+
+// pickLocked returns up to fanout random peers other than exclude.
+func (n *node) pickLocked(exclude string) []string {
+	peers := make([]string, 0, len(n.peers))
+	for ip := range n.peers {
+		if ip != exclude {
+			peers = append(peers, ip)
+		}
+	}
 	mrand.Shuffle(len(peers), func(i, j int) { peers[i], peers[j] = peers[j], peers[i] })
-	for _, ip := range peers[:min(fanout, len(peers))] {
+	return peers[:min(fanout, len(peers))]
+}
+
+func (n *node) send(body []byte, peers []string) {
+	for _, ip := range peers {
 		if _, err := n.conn.WriteToUDP(body, &net.UDPAddr{IP: net.ParseIP(ip), Port: gossipPort}); err != nil {
 			slog.Warn("send gossip", "peer", ip, "error", err)
 			continue
@@ -256,6 +270,23 @@ func (n *node) round() {
 		n.sent++
 		n.mu.Unlock()
 	}
+}
+
+// push sends rumors this instance has just said or first heard to fanout
+// peers other than exclude, without waiting for the next round.
+func (n *node) push(rumors []rumor, exclude string) {
+	if len(rumors) == 0 || n.conn == nil {
+		return
+	}
+	n.mu.Lock()
+	p := packet{From: n.self.ID, Members: []member{n.self}, Rumors: rumors}
+	peers := n.pickLocked(exclude)
+	n.mu.Unlock()
+	body, err := json.Marshal(p)
+	if err != nil || len(body) > packetSizeMax {
+		return
+	}
+	n.send(body, peers)
 }
 
 // packetLocked fills a packet with this instance and up to membersPerPacket
@@ -317,15 +348,21 @@ func (n *node) listen() {
 // receive merges a packet. Only addresses in the current DNS answer are
 // accepted, so nothing outside this deployment can join the cluster.
 func (n *node) receive(ip string, data []byte) {
+	n.push(n.merge(ip, data), ip)
+}
+
+// merge adds a packet's members and rumors and returns the rumors it had not
+// heard before.
+func (n *node) merge(ip string, data []byte) []rumor {
 	var p packet
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !n.killedAt.IsZero() {
-		return
+		return nil
 	}
 	if _, ok := n.peers[ip]; !ok || json.Unmarshal(data, &p) != nil {
 		n.dropped++
-		return
+		return nil
 	}
 	n.received++
 	now := time.Now()
@@ -343,14 +380,17 @@ func (n *node) receive(ip string, data []byte) {
 			k.seen = now
 		}
 	}
+	var fresh []rumor
 	for _, r := range p.Rumors {
 		if _, ok := n.rumors[r.ID]; ok || !validRumor(r) {
 			continue
 		}
 		r.Hops++
 		n.rumors[r.ID] = &held{rumor: r, from: p.From, received: now, rounds: rumorRounds}
+		fresh = append(fresh, r)
 	}
 	n.trimLocked()
+	return fresh
 }
 
 func validRumor(r rumor) bool {
@@ -385,15 +425,18 @@ func (n *node) say(text string) (rumor, error) {
 	rand.Read(id)
 
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	now := time.Now()
 	if now.Sub(n.lastSay) < time.Second {
+		n.mu.Unlock()
 		return rumor{}, errTooFast
 	}
 	n.lastSay = now
 	r := rumor{ID: hex.EncodeToString(id), Origin: n.self.ID, Region: n.self.Region, Text: text, At: now.UnixMilli()}
 	n.rumors[r.ID] = &held{rumor: r, received: now, rounds: rumorRounds}
 	n.trimLocked()
+	n.mu.Unlock()
+
+	n.push([]rumor{r}, "")
 	return r, nil
 }
 

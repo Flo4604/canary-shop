@@ -9,8 +9,10 @@ every region. It uses only the Go standard library and has its own module.
 - Every second it raises its heartbeat and sends one UDP packet, on port 7946,
   to 2 random peers. The packet carries its heartbeat, a few other members it
   knows, and the messages it knows, newest first.
-- An instance passes on what it hears, so a message said on one instance
-  reaches all of them. A member whose heartbeat stops rising is suspect after
+- A new message is pushed to 2 random peers at once, and an instance that
+  hears a message for the first time forwards it to 2 other peers at once.
+  The rounds then fill in what an instance missed, so a message said on one
+  instance reaches all of them. A member whose heartbeat stops rising is suspect after
   5 s, dead after 15 s, and forgotten after 1 min.
 - It accepts packets only from addresses in its current DNS answer.
 - Each instance also says a line by itself about once a minute.
